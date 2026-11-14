@@ -1,0 +1,13 @@
+{
+  "name": "downtime",
+  "owner": {
+    "name": "bennygoldman"
+  },
+  "plugins": [
+    {
+      "name": "downtime",
+      "source": "./"
+    }
+  ],
+  "description": "Healthy things to do while Claude works"
+}

@@ -1,0 +1,49 @@
+{
+  "name": "downtime",
+  "version": "0.1.0",
+  "description": "While Claude works, read a few pages of a book from your Calibre-Web library or take a movement break.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "serverUrl": {
+      "type": "string",
+      "title": "Calibre-Web URL",
+      "description": "Base URL of your Calibre-Web server, e.g. https://books.example.ts.net",
+      "default": ""
+    },
+    "username": {
+      "type": "string",
+      "title": "Calibre-Web username",
+      "description": "Leave empty if the OPDS feed needs no login",
+      "default": ""
+    },
+    "password": {
+      "type": "string",
+      "title": "Calibre-Web password",
+      "sensitive": true,
+      "default": "",
+      "description": "Stored in your system keychain"
+    },
+    "delaySeconds": {
+      "type": "number",
+      "title": "Seconds before the pane opens",
+      "description": "Turns shorter than this never open it",
+      "default": 3
+    },
+    "movementEvery": {
+      "type": "number",
+      "title": "Movement break every Nth time",
+      "description": "0 turns movement breaks off",
+      "default": 4
+    },
+    "pageChars": {
+      "type": "number",
+      "title": "Characters per page",
+      "default": 1400,
+      "description": "Roughly how much text each page shows"
+    }
+  },
+  "license": "MIT",
+  "author": {
+    "name": "bennygoldman"
+  }
+}
