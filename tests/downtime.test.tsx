@@ -163,7 +163,10 @@ test('reading: the page skips the cover, Next moves on and the place is kept', a
 })
 
 /** Serves FILES through a mocked unzip, and a store the test can read back. */
-function book(on: On, saved: Record<string, unknown>, cached: () => boolean = () => true) {
+function book(
+  on: On, saved: Record<string, unknown>, cached: () => boolean = () => true,
+  files: Record<string, string> = FILES,
+) {
   on('store.get', (_, e) => ({ value: saved[e.key] }))
   on('store.set', (_, e) => { saved[e.key] = e.value; return { value: undefined } })
   on('fs.exists', () => ({ value: cached() }))
@@ -173,7 +176,7 @@ function book(on: On, saved: Record<string, unknown>, cached: () => boolean = ()
     if (e.argv[0] === 'sh') return ran(0, '/cache/downtime')
     if (e.argv[0] === 'curl') return ran(22, '', 'curl: (22) The requested URL returned error: 404')
     const name = e.argv[3] ?? ''
-    const text = FILES[name]
+    const text = files[name]
     return text === undefined ? ran(11, '', `no ${name}`) : ran(0, text)
   })
 }
@@ -244,7 +247,9 @@ test('/unwind opens the book picker only for whole words', async ($, on) => {
   book(on, saved)
   panes(on)
 
-  const cases = [['pickles', 'book'], ['bookish', 'book'], ['book le guin', 'library'], ['', 'book']] as const
+  const cases = [
+    ['pickles', 'book'], ['bookish', 'book'], ['book le guin', 'library'], ['books', 'library'], ['', 'book'],
+  ] as const
   for (const [args, expected] of cases) {
     await $.command.run({ command: 'unwind', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
     const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -268,6 +273,101 @@ test('/unwind right after Claude finishes enlarges the widget even before it dra
   expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: 'widget' })
 
   // No widget draw yet: the mod last saw the pane docked.
+  await $.command.run({ command: 'unwind', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+  expect(ui.closed).toEqual(['downtime', 'downtime'])
+  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: undefined })
+})
+
+test('a chapter missing from the archive does not stop the page before it', async ($, on) => {
+  const clock = mock.clock(on)
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 2, block: 0 } }
+  const files = {
+    ...FILES,
+    'OEBPS/content.opf': (FILES['OEBPS/content.opf'] ?? '')
+      .replace('</manifest>', '<item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/></manifest>')
+      .replace('</spine>', '<itemref idref="c3"/></spine>'),
+  }
+  book(on, saved, () => true, files)
+  panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't9' })
+  await clock.advance(3500)
+
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('Second chapter begins.')
+  expect(await drawn.find({ type: 'Text', text: /unzip/ })).toBeUndefined()
+  await drawn.unmount()
+})
+
+test('a book that failed to open can be tried again', async ($, on) => {
+  const clock = mock.clock(on)
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 1, block: 0 } }
+  let cached = false
+  book(on, saved, () => cached)
+  panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't10' })
+  await clock.advance(3500)
+
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await drawn.find({ type: 'Text', text: /download failed/ })).toBeDefined()
+  cached = true
+  await drawn.press({ key: 'retry' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
+  expect(await drawn.find({ key: 'retry' })).toBeUndefined()
+  await drawn.unmount()
+})
+
+test('a saved place past the end of its chapter opens that chapter\'s last page', async ($, on) => {
+  const clock = mock.clock(on)
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 1, block: 99 } }
+  book(on, saved)
+  panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't11' })
+  await clock.advance(3500)
+
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
+  expect((saved.position as { spine: number }).spine).toBe(1)
+  await drawn.unmount()
+})
+
+test('a second turn ending before the widget draws does not reopen it', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { count: 0 })
+  const ui = panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't12' })
+  await clock.advance(3500)
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await drawn.unmount()
+  await $.turn.complete({ answer: 'a', durationMs: 9000, isAborted: false, turnId: 't12', reason: 'answer' })
+
+  await $.turn.start({ text: 'quick', turnId: 't13' })
+  await clock.advance(500)
+  await $.turn.complete({ answer: 'b', durationMs: 500, isAborted: false, turnId: 't13', reason: 'answer' })
+
+  expect(ui.opened.filter((o) => o.placement === 'widget').length).toBe(1)
+  expect(ui.closed).toEqual(['downtime'])
+})
+
+test('a terminal draw does not hide the desktop widget from /unwind', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { count: 0 })
+  const ui = panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't14' })
+  await clock.advance(3500)
+  const desk = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await desk.unmount()
+  await $.turn.complete({ answer: 'a', durationMs: 9000, isAborted: false, turnId: 't14', reason: 'answer' })
+  const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
+  await widget.unmount()
+
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await term.unmount()
+
   await $.command.run({ command: 'unwind', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
   expect(ui.closed).toEqual(['downtime', 'downtime'])
   expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: undefined })

@@ -10,6 +10,8 @@ import { base64, pageLength, previousPageStart, xhtmlToBlocks } from './lib/text
 type $ = EngineInterface
 
 const PANE = 'downtime'
+/** Words after /unwind that open the book picker; the rest is the search. */
+const PICK = /\b(books?|library|pick|choose)\b/i
 const TITLE = 'Downtime'
 
 const view = atom({ plugin: 'downtime', key: 'view' } as const, 'book' as DowntimeView)
@@ -38,6 +40,7 @@ let mainTurn: string | undefined
 let placement: string | undefined
 /** Set when this mod reopened the pane as a widget and no docked draw has come since. */
 let askedWidget = false
+/** Set once the desktop draws the pane: only there can it shrink to a widget. */
 let surface: string | undefined
 let cacheDir: string | undefined
 const spines = new Map<string, Spine>()
@@ -156,12 +159,21 @@ async function position($: $): Promise<Position> {
   return p ?? { spine: 0, block: 0 }
 }
 
-/** The nearest chapter past `from`, stepping by `step`, that has any text. */
+/**
+ * The nearest chapter past `from`, stepping by `step`, that has any text.
+ * A chapter that can't be read counts as empty, so one damaged entry
+ * doesn't stop the pages around it.
+ */
 async function seek(
   $: $, epub: string, spine: Spine, from: number, step: 1 | -1,
 ): Promise<{ pos: Position; blocks: string[] } | undefined> {
   for (let i = from + step; i >= 0 && i < spine.items.length; i += step) {
-    const blocks = await blocksOf($, epub, spine.items[i] ?? '')
+    let blocks: string[]
+    try {
+      blocks = await blocksOf($, epub, spine.items[i] ?? '')
+    } catch {
+      continue
+    }
     if (blocks.length === 0) continue
     const block = step < 0 ? previousPageStart(blocks, blocks.length, cfg.pageChars) : 0
     return { pos: { spine: i, block }, blocks }
@@ -193,7 +205,10 @@ async function loadPage($: $, direction: 1 | -1 = 1): Promise<void> {
       block: Math.max(0, stored.block),
     }
     let blocks = await blocksOf($, epub, spine.items[pos.spine] ?? '')
-    if (blocks.length === 0 || pos.block >= blocks.length) {
+    if (blocks.length > 0 && pos.block >= blocks.length) {
+      // Kept from an earlier parse with more blocks: the chapter's last page.
+      pos.block = previousPageStart(blocks, blocks.length, cfg.pageChars)
+    } else if (blocks.length === 0) {
       const found = (await seek($, epub, spine, pos.spine, direction)) ??
         (await seek($, epub, spine, pos.spine, direction > 0 ? -1 : 1))
       if (found) ({ pos, blocks } = found)
@@ -282,7 +297,7 @@ async function showFull($: $): Promise<void> {
 }
 
 async function shrink($: $): Promise<void> {
-  if (surface !== 'desktop' || placement === 'widget' || !(await isOpen($))) return
+  if (surface !== 'desktop' || placement === 'widget' || askedWidget || !(await isOpen($))) return
   await $.ui.close({ id: PANE })
   askedWidget = true
   await $.ui.open({ id: PANE, title: TITLE, placement: 'widget' })
@@ -323,9 +338,9 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'unwind' }, async ($, e) => {
-    if (/\b(book|library|pick|choose)\b/i.test(e.args)) {
+    if (PICK.test(e.args)) {
       await update($, view, () => 'library')
-      await searchLibrary($, e.args.replace(/\b(book|library|pick|choose)\b/gi, '').trim())
+      await searchLibrary($, e.args.replace(new RegExp(PICK.source, 'gi'), '').trim())
     } else {
       await update($, view, () => 'book')
       await loadPage($)
@@ -368,9 +383,13 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Markdown, Input } = $.ui.resolve(e)
-    placement = e.props.placement
-    if (placement !== 'widget') askedWidget = false
-    surface = e.surface
+    // Only the desktop shrinks the pane to a widget: other surfaces' draws
+    // say nothing about it.
+    if (e.surface === 'desktop') {
+      surface = 'desktop'
+      placement = e.props.placement
+      if (placement !== 'widget') askedWidget = false
+    }
     const [v, ph, pg, mv, note, found, q] = await Promise.all([
       read($, view), read($, phase), read($, page), read($, move),
       read($, notice), read($, results), read($, query),
@@ -444,6 +463,7 @@ export const register: Register = (on, options) => {
           {pg && !pg.isAtStart && <Button key="prev" onPress={() => turnPage($, -1)}>‹ Back</Button>}
           {pg && !pg.isAtEnd && <Button key="next" variant="primary" onPress={() => turnPage($, 1)}>Next page ›</Button>}
           {pg?.isAtEnd && <Text dimColor>The end.</Text>}
+          {!pg && <Button key="retry" onPress={() => loadPage($)}>Try again</Button>}
           <Button key="stand" plain onPress={async () => { await nextMove($); await update($, view, () => 'move') }}>
             Stand up instead
           </Button>
