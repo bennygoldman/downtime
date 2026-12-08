@@ -2,11 +2,11 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 const PANE = {
-  plugin: 'downtime',
+  plugin: 'meanwhile',
   component: 'Pane',
-  requestId: 'downtime',
+  requestId: 'meanwhile',
   props: {
-    title: 'Downtime',
+    title: 'Meanwhile',
     isFocused: false,
     bodyColumns: 60,
     placement: 'dock',
@@ -35,7 +35,7 @@ function panes(on: On) {
     return { value: undefined }
   })
   on('ui.panes', () => ({
-    value: [...open].map((id) => ({ id, title: 'Downtime', isShown: true, isFocused: false, isPlaced: true })),
+    value: [...open].map((id) => ({ id, title: 'Meanwhile', isShown: true, isFocused: false, isPlaced: true })),
   }))
   return { opened, closed, reset: () => { open = new Set() } }
 }
@@ -60,7 +60,7 @@ test('a long turn opens the pane, and its end shrinks it to a widget on desktop'
 
   await $.turn.start({ text: 'refactor everything', turnId: 't2' })
   await clock.advance(3500)
-  expect(ui.opened).toEqual([{ id: 'downtime', placement: undefined }])
+  expect(ui.opened).toEqual([{ id: 'meanwhile', placement: undefined }])
 
   // The desktop draws it docked; with no book chosen it offers the library.
   const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -69,8 +69,8 @@ test('a long turn opens the pane, and its end shrinks it to a widget on desktop'
   await drawn.unmount()
 
   await $.turn.complete({ answer: 'done', durationMs: 60_000, isAborted: false, turnId: 't2', reason: 'answer' })
-  expect(ui.closed).toEqual(['downtime'])
-  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: 'widget' })
+  expect(ui.closed).toEqual(['meanwhile'])
+  expect(ui.opened.at(-1)).toEqual({ id: 'meanwhile', placement: 'widget' })
 
   const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
   expect(await widget.find({ type: 'Text', text: '✓ Claude is done' })).toBeDefined()
@@ -139,7 +139,7 @@ test('reading: the page skips the cover, Next moves on and the place is kept', a
   on('process.run', (_, e) => {
     const ran = (exitCode: number, stdout: string, stderr = '') =>
       ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
-    if (e.argv[0] === 'sh') return ran(0, '/cache/downtime')
+    if (e.argv[0] === 'sh') return ran(0, '/cache/meanwhile')
     const name = e.argv[3] ?? ''
     const text = FILES[name]
     return text === undefined ? ran(11, '', `no ${name}`) : ran(0, text)
@@ -173,7 +173,7 @@ function book(
   on('process.run', (_, e) => {
     const ran = (exitCode: number, stdout: string, stderr = '') =>
       ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
-    if (e.argv[0] === 'sh') return ran(0, '/cache/downtime')
+    if (e.argv[0] === 'sh') return ran(0, '/cache/meanwhile')
     if (e.argv[0] === 'curl') return ran(22, '', 'curl: (22) The requested URL returned error: 404')
     const name = e.argv[3] ?? ''
     const text = files[name]
@@ -242,7 +242,7 @@ test('a page turn that fails says why in the pane', async ($, on) => {
   await drawn.unmount()
 })
 
-test('/unwind opens the book picker only for whole words', async ($, on) => {
+test('/meanwhile opens the book picker only for whole words', async ($, on) => {
   const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 1, block: 0 } }
   book(on, saved)
   panes(on)
@@ -251,7 +251,7 @@ test('/unwind opens the book picker only for whole words', async ($, on) => {
     ['pickles', 'book'], ['bookish', 'book'], ['book le guin', 'library'], ['books', 'library'], ['', 'book'],
   ] as const
   for (const [args, expected] of cases) {
-    await $.command.run({ command: 'unwind', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+    await $.command.run({ command: 'meanwhile', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
     const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const picker = await drawn.find({ type: 'Text', text: 'Pick a book' })
     if (expected === 'library') expect(picker).toBeDefined()
@@ -260,7 +260,7 @@ test('/unwind opens the book picker only for whole words', async ($, on) => {
   }
 })
 
-test('/unwind right after Claude finishes enlarges the widget even before it draws', async ($, on) => {
+test('/meanwhile right after Claude finishes enlarges the widget even before it draws', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on, { count: 0 })
   const ui = panes(on)
@@ -270,12 +270,12 @@ test('/unwind right after Claude finishes enlarges the widget even before it dra
   const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await drawn.unmount()
   await $.turn.complete({ answer: 'done', durationMs: 60_000, isAborted: false, turnId: 't8', reason: 'answer' })
-  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: 'widget' })
+  expect(ui.opened.at(-1)).toEqual({ id: 'meanwhile', placement: 'widget' })
 
   // No widget draw yet: the mod last saw the pane docked.
-  await $.command.run({ command: 'unwind', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
-  expect(ui.closed).toEqual(['downtime', 'downtime'])
-  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: undefined })
+  await $.command.run({ command: 'meanwhile', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+  expect(ui.closed).toEqual(['meanwhile', 'meanwhile'])
+  expect(ui.opened.at(-1)).toEqual({ id: 'meanwhile', placement: undefined })
 })
 
 test('a chapter missing from the archive does not stop the page before it', async ($, on) => {
@@ -349,10 +349,10 @@ test('a second turn ending before the widget draws does not reopen it', async ($
   await $.turn.complete({ answer: 'b', durationMs: 500, isAborted: false, turnId: 't13', reason: 'answer' })
 
   expect(ui.opened.filter((o) => o.placement === 'widget').length).toBe(1)
-  expect(ui.closed).toEqual(['downtime'])
+  expect(ui.closed).toEqual(['meanwhile'])
 })
 
-test('a terminal draw does not hide the desktop widget from /unwind', async ($, on) => {
+test('a terminal draw does not hide the desktop widget from /meanwhile', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on, { count: 0 })
   const ui = panes(on)
@@ -368,7 +368,7 @@ test('a terminal draw does not hide the desktop widget from /unwind', async ($, 
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await term.unmount()
 
-  await $.command.run({ command: 'unwind', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
-  expect(ui.closed).toEqual(['downtime', 'downtime'])
-  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: undefined })
+  await $.command.run({ command: 'meanwhile', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+  expect(ui.closed).toEqual(['meanwhile', 'meanwhile'])
+  expect(ui.opened.at(-1)).toEqual({ id: 'meanwhile', placement: undefined })
 })

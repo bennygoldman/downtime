@@ -1,4 +1,4 @@
-export type DowntimeBook = {
+export type MeanwhileBook = {
   id: string
   title: string
   author: string
@@ -7,7 +7,7 @@ export type DowntimeBook = {
 }
 
 /** One page of the current book, ready to draw. */
-export type DowntimePage = {
+export type MeanwhilePage = {
   bookTitle: string
   author: string
   chapter: string
@@ -18,18 +18,18 @@ export type DowntimePage = {
   isAtEnd: boolean
 }
 
-export type DowntimeView = 'book' | 'move' | 'library'
-export type DowntimePhase = 'idle' | 'working' | 'done'
+export type MeanwhileView = 'book' | 'move' | 'library'
+export type MeanwhilePhase = 'idle' | 'working' | 'done'
 
 declare module 'claude-code' {
   interface PluginState {
-    downtime: {
-      view: DowntimeView
-      phase: DowntimePhase
-      page: DowntimePage | null
+    meanwhile: {
+      view: MeanwhileView
+      phase: MeanwhilePhase
+      page: MeanwhilePage | null
       move: string
       notice: string
-      results: DowntimeBook[]
+      results: MeanwhileBook[]
       query: string
     }
   }

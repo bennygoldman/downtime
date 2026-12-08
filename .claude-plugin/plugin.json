@@ -1,5 +1,5 @@
 {
-  "name": "downtime",
+  "name": "meanwhile",
   "version": "0.1.0",
   "description": "While Claude works, read a few pages of a book from your Calibre-Web library or take a movement break.",
   "types": "./types/index.d.ts",

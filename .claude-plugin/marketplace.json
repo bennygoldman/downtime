@@ -1,11 +1,11 @@
 {
-  "name": "downtime",
+  "name": "meanwhile",
   "owner": {
     "name": "bennygoldman"
   },
   "plugins": [
     {
-      "name": "downtime",
+      "name": "meanwhile",
       "source": "./"
     }
   ],

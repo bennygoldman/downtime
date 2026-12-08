@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { DowntimeBook, DowntimePage, DowntimePhase, DowntimeView } from '../types'
+import type { MeanwhileBook, MeanwhilePage, MeanwhilePhase, MeanwhileView } from '../types'
 import { parseOpf, parseToc, rootfilePath, tocPath, type Spine } from './lib/epub'
 import { MOVES } from './lib/movement'
 import { parseFeed } from './lib/opds'
@@ -9,18 +9,18 @@ import { base64, pageLength, previousPageStart, xhtmlToBlocks } from './lib/text
 
 type $ = EngineInterface
 
-const PANE = 'downtime'
-/** Words after /unwind that open the book picker; the rest is the search. */
+const PANE = 'meanwhile'
+/** Words after /meanwhile that open the book picker; the rest is the search. */
 const PICK = /\b(books?|library|pick|choose)\b/i
-const TITLE = 'Downtime'
+const TITLE = 'Meanwhile'
 
-const view = atom({ plugin: 'downtime', key: 'view' } as const, 'book' as DowntimeView)
-const phase = atom({ plugin: 'downtime', key: 'phase' } as const, 'idle' as DowntimePhase)
-const page = atom({ plugin: 'downtime', key: 'page' } as const, null as DowntimePage | null)
-const move = atom({ plugin: 'downtime', key: 'move' } as const, MOVES[0] ?? '')
-const notice = atom({ plugin: 'downtime', key: 'notice' } as const, '')
-const results = atom({ plugin: 'downtime', key: 'results' } as const, [] as DowntimeBook[])
-const query = atom({ plugin: 'downtime', key: 'query' } as const, '')
+const view = atom({ plugin: 'meanwhile', key: 'view' } as const, 'book' as MeanwhileView)
+const phase = atom({ plugin: 'meanwhile', key: 'phase' } as const, 'idle' as MeanwhilePhase)
+const page = atom({ plugin: 'meanwhile', key: 'page' } as const, null as MeanwhilePage | null)
+const move = atom({ plugin: 'meanwhile', key: 'move' } as const, MOVES[0] ?? '')
+const notice = atom({ plugin: 'meanwhile', key: 'notice' } as const, '')
+const results = atom({ plugin: 'meanwhile', key: 'results' } as const, [] as MeanwhileBook[])
+const query = atom({ plugin: 'meanwhile', key: 'query' } as const, '')
 
 /** Where the reader is: chapter (spine index) and block within it. */
 type Position = { spine: number; block: number }
@@ -54,7 +54,7 @@ const authHeaders = (): Record<string, string> =>
 
 async function searchLibrary($: $, q: string): Promise<void> {
   if (!cfg.serverUrl) {
-    await update($, notice, () => 'Set your Calibre-Web URL in /config → downtime first.')
+    await update($, notice, () => 'Set your Calibre-Web URL in /config → meanwhile first.')
     return
   }
   await update($, notice, () => q ? `Searching for “${q}”…` : 'Loading recent books…')
@@ -65,7 +65,7 @@ async function searchLibrary($: $, q: string): Promise<void> {
     const res = await $.http.fetch(url, { headers: authHeaders() })
     if (!res.ok) {
       await update($, notice, () => res.status === 401
-        ? 'Calibre-Web refused the login (401). Check the username and password in /config → downtime.'
+        ? 'Calibre-Web refused the login (401). Check the username and password in /config → meanwhile.'
         : `Calibre-Web answered ${res.status} for ${url}`)
       return
     }
@@ -81,14 +81,14 @@ async function dir($: $): Promise<string> {
   if (cacheDir) return cacheDir
   const r = await $.process.run([
     'sh', '-c',
-    'd="${XDG_CACHE_HOME:-$HOME/.cache}/downtime"; mkdir -p "$d" && printf %s "$d"',
+    'd="${XDG_CACHE_HOME:-$HOME/.cache}/meanwhile"; mkdir -p "$d" && printf %s "$d"',
   ])
   if (r.exitCode !== 0 || !r.stdout) throw new Error(`cache dir: ${r.stderr}`)
   cacheDir = r.stdout
   return cacheDir
 }
 
-async function ensureEpub($: $, book: DowntimeBook): Promise<string> {
+async function ensureEpub($: $, book: MeanwhileBook): Promise<string> {
   const path = `${await dir($)}/${book.id.replace(/[^\w.-]/g, '_')}.epub`
   if (await $.fs.exists(path)) return path
   // A page turn and the turn timer can both ask at once: share one download.
@@ -99,7 +99,7 @@ async function ensureEpub($: $, book: DowntimeBook): Promise<string> {
   return job
 }
 
-async function download($: $, book: DowntimeBook, path: string): Promise<string> {
+async function download($: $, book: MeanwhileBook, path: string): Promise<string> {
   const q = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   // Credentials go over stdin, never argv, so `ps` can't see them.
   const config = cfg.username ? `user = "${q(cfg.username)}:${q(cfg.password)}"\n` : ''
@@ -150,8 +150,8 @@ async function blocksOf($: $, epub: string, item: string): Promise<string[]> {
 
 // ---------- Reading ----------
 
-async function currentBook($: $): Promise<DowntimeBook | undefined> {
-  return (await $.store.get('book')) as DowntimeBook | undefined
+async function currentBook($: $): Promise<MeanwhileBook | undefined> {
+  return (await $.store.get('book')) as MeanwhileBook | undefined
 }
 
 async function position($: $): Promise<Position> {
@@ -264,7 +264,7 @@ async function turnPage($: $, direction: 1 | -1): Promise<void> {
   await loadPage($, direction)
 }
 
-async function chooseBook($: $, book: DowntimeBook): Promise<void> {
+async function chooseBook($: $, book: MeanwhileBook): Promise<void> {
   const positions = ((await $.store.get('positions')) ?? {}) as Record<string, Position>
   const prev = await currentBook($)
   if (prev) positions[prev.id] = await position($)
@@ -331,13 +331,13 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
-      name: 'unwind',
-      description: 'Open the Downtime reader (add "book" to pick a different book)',
+      name: 'meanwhile',
+      description: 'Something to do while Claude works (add "book" to pick a different book)',
     })
     return next(e)
   })
 
-  on('command.run', { command: 'unwind' }, async ($, e) => {
+  on('command.run', { command: 'meanwhile' }, async ($, e) => {
     if (PICK.test(e.args)) {
       await update($, view, () => 'library')
       await searchLibrary($, e.args.replace(new RegExp(PICK.source, 'gi'), '').trim())
@@ -346,7 +346,7 @@ export const register: Register = (on, options) => {
       await loadPage($)
     }
     await showFull($)
-    return { text: 'Downtime opened.' }
+    return { text: 'Meanwhile opened.' }
   })
 
   on('turn.start', async ($, e, next) => {
@@ -360,7 +360,7 @@ export const register: Register = (on, options) => {
         if ((await read($, phase)) !== 'working') return
         await prepare($)
         await showFull($)
-      })().catch((err) => $.ui.log(`downtime: ${String(err)}`, { to: 'debug' }))
+      })().catch((err) => $.ui.log(`meanwhile: ${String(err)}`, { to: 'debug' }))
     })
     return next(e)
   })
@@ -396,7 +396,7 @@ export const register: Register = (on, options) => {
     ])
 
     if (e.props.placement === 'widget') {
-      const glance = v === 'move' ? mv.replace(/\*\*/g, '').split('.')[0] : pg ? `${pg.bookTitle} · ${pg.percent}%` : 'Downtime'
+      const glance = v === 'move' ? mv.replace(/\*\*/g, '').split('.')[0] : pg ? `${pg.bookTitle} · ${pg.percent}%` : 'Meanwhile'
       return (
         <Box flexDirection="column">
           <Text bold>{ph === 'done' ? '✓ Claude is done' : 'Claude is working…'}</Text>
