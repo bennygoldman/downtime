@@ -161,3 +161,114 @@ test('reading: the page skips the cover, Next moves on and the place is kept', a
   expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
   await drawn.unmount()
 })
+
+/** Serves FILES through a mocked unzip, and a store the test can read back. */
+function book(on: On, saved: Record<string, unknown>, cached: () => boolean = () => true) {
+  on('store.get', (_, e) => ({ value: saved[e.key] }))
+  on('store.set', (_, e) => { saved[e.key] = e.value; return { value: undefined } })
+  on('fs.exists', () => ({ value: cached() }))
+  on('process.run', (_, e) => {
+    const ran = (exitCode: number, stdout: string, stderr = '') =>
+      ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    if (e.argv[0] === 'sh') return ran(0, '/cache/downtime')
+    if (e.argv[0] === 'curl') return ran(22, '', 'curl: (22) The requested URL returned error: 404')
+    const name = e.argv[3] ?? ''
+    const text = FILES[name]
+    return text === undefined ? ran(11, '', `no ${name}`) : ran(0, text)
+  })
+}
+
+const TEST_BOOK = { id: '7', title: 'Test Book', author: 'A. Writer', epubUrl: 'https://books.test/opds/download/7/epub/' }
+
+test('Back from the first page stays on it instead of opening the empty cover', async ($, on) => {
+  const clock = mock.clock(on)
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 2, block: 0 } }
+  book(on, saved)
+  panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't5' })
+  await clock.advance(3500)
+
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('Second chapter begins.')
+  // The last page: no Next, and the book says so.
+  expect(await drawn.find({ key: 'next' })).toBeUndefined()
+  expect(await drawn.find({ type: 'Text', text: 'The end.' })).toBeDefined()
+
+  await drawn.press({ key: 'prev' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
+  expect(saved.position).toEqual({ spine: 1, block: 0 })
+  // The first page with text: no Back, since the cover before it is empty.
+  expect(await drawn.find({ key: 'prev' })).toBeUndefined()
+  expect(await drawn.find({ key: 'next' })).toBeDefined()
+  await drawn.unmount()
+})
+
+test('a stored position on the empty cover opens the first page with text', async ($, on) => {
+  const clock = mock.clock(on)
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 0, block: 0 } }
+  book(on, saved)
+  panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't6' })
+  await clock.advance(3500)
+
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
+  expect(saved.position).toEqual({ spine: 1, block: 0 })
+  await drawn.unmount()
+})
+
+test('a page turn that fails says why in the pane', async ($, on) => {
+  const clock = mock.clock(on)
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 1, block: 0 } }
+  let cached = true
+  book(on, saved, () => cached)
+  panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't7' })
+  await clock.advance(3500)
+
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
+  // The cached EPUB is cleared, and downloading it again fails.
+  cached = false
+  await drawn.press({ key: 'next' })
+  expect(await drawn.find({ type: 'Text', text: /download failed: curl: \(22\)/ })).toBeDefined()
+  expect((await drawn.find({ type: 'Markdown' }))?.text).toContain('First chapter words.')
+  await drawn.unmount()
+})
+
+test('/unwind opens the book picker only for whole words', async ($, on) => {
+  const saved: Record<string, unknown> = { count: 0, book: TEST_BOOK, position: { spine: 1, block: 0 } }
+  book(on, saved)
+  panes(on)
+
+  const cases = [['pickles', 'book'], ['bookish', 'book'], ['book le guin', 'library'], ['', 'book']] as const
+  for (const [args, expected] of cases) {
+    await $.command.run({ command: 'unwind', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+    const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const picker = await drawn.find({ type: 'Text', text: 'Pick a book' })
+    if (expected === 'library') expect(picker).toBeDefined()
+    else expect(picker).toBeUndefined()
+    await drawn.unmount()
+  }
+})
+
+test('/unwind right after Claude finishes enlarges the widget even before it draws', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { count: 0 })
+  const ui = panes(on)
+
+  await $.turn.start({ text: 'go', turnId: 't8' })
+  await clock.advance(3500)
+  const drawn = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await drawn.unmount()
+  await $.turn.complete({ answer: 'done', durationMs: 60_000, isAborted: false, turnId: 't8', reason: 'answer' })
+  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: 'widget' })
+
+  // No widget draw yet: the mod last saw the pane docked.
+  await $.command.run({ command: 'unwind', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+  expect(ui.closed).toEqual(['downtime', 'downtime'])
+  expect(ui.opened.at(-1)).toEqual({ id: 'downtime', placement: undefined })
+})

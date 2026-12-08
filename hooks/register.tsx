@@ -36,10 +36,13 @@ const cfg = {
 let pending: { cancel: () => void } | undefined
 let mainTurn: string | undefined
 let placement: string | undefined
+/** Set when this mod reopened the pane as a widget and no docked draw has come since. */
+let askedWidget = false
 let surface: string | undefined
 let cacheDir: string | undefined
 const spines = new Map<string, Spine>()
 const chapters = new Map<string, string[]>()
+const downloads = new Map<string, Promise<string>>()
 
 // ---------- Calibre-Web ----------
 
@@ -59,7 +62,7 @@ async function searchLibrary($: $, q: string): Promise<void> {
     const res = await $.http.fetch(url, { headers: authHeaders() })
     if (!res.ok) {
       await update($, notice, () => res.status === 401
-        ? 'Calibre-Web refused the login (401). Check the cfg.username and cfg.password in /config.'
+        ? 'Calibre-Web refused the login (401). Check the username and password in /config → downtime.'
         : `Calibre-Web answered ${res.status} for ${url}`)
       return
     }
@@ -85,6 +88,15 @@ async function dir($: $): Promise<string> {
 async function ensureEpub($: $, book: DowntimeBook): Promise<string> {
   const path = `${await dir($)}/${book.id.replace(/[^\w.-]/g, '_')}.epub`
   if (await $.fs.exists(path)) return path
+  // A page turn and the turn timer can both ask at once: share one download.
+  const inflight = downloads.get(path)
+  if (inflight) return inflight
+  const job = download($, book, path).finally(() => downloads.delete(path))
+  downloads.set(path, job)
+  return job
+}
+
+async function download($: $, book: DowntimeBook, path: string): Promise<string> {
   const q = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   // Credentials go over stdin, never argv, so `ps` can't see them.
   const config = cfg.username ? `user = "${q(cfg.username)}:${q(cfg.password)}"\n` : ''
@@ -144,7 +156,24 @@ async function position($: $): Promise<Position> {
   return p ?? { spine: 0, block: 0 }
 }
 
-/** Renders the page at the stored position, skipping empty chapters. */
+/** The nearest chapter past `from`, stepping by `step`, that has any text. */
+async function seek(
+  $: $, epub: string, spine: Spine, from: number, step: 1 | -1,
+): Promise<{ pos: Position; blocks: string[] } | undefined> {
+  for (let i = from + step; i >= 0 && i < spine.items.length; i += step) {
+    const blocks = await blocksOf($, epub, spine.items[i] ?? '')
+    if (blocks.length === 0) continue
+    const block = step < 0 ? previousPageStart(blocks, blocks.length, cfg.pageChars) : 0
+    return { pos: { spine: i, block }, blocks }
+  }
+  return undefined
+}
+
+/**
+ * Renders the page at the stored position. An empty chapter (a cover, a
+ * title page) is skipped in `direction`; when nothing readable lies that
+ * way, the reader stays on the nearest page the other way.
+ */
 async function loadPage($: $, direction: 1 | -1 = 1): Promise<void> {
   const book = await currentBook($)
   if (!book) {
@@ -157,57 +186,65 @@ async function loadPage($: $, direction: 1 | -1 = 1): Promise<void> {
     if (!(await read($, page))) await update($, notice, () => `Opening ${book.title}…`)
     const epub = await ensureEpub($, book)
     const spine = await spineOf($, epub)
-    let pos = await position($)
-    let blocks: string[] = []
-    for (let guard = 0; guard < spine.items.length; guard++) {
-      pos.spine = Math.min(Math.max(pos.spine, 0), spine.items.length - 1)
-      blocks = await blocksOf($, epub, spine.items[pos.spine] ?? '')
-      if (blocks.length > 0 && pos.block < blocks.length) break
-      const next = pos.spine + direction
-      if (next < 0 || next >= spine.items.length) break
-      pos = { spine: next, block: 0 }
-      if (direction < 0) {
-        const prev = await blocksOf($, epub, spine.items[next] ?? '')
-        pos.block = previousPageStart(prev, prev.length, cfg.pageChars)
-      }
+    if (spine.items.length === 0) throw new Error(`${book.title} has no readable chapters.`)
+    const stored = await position($)
+    let pos: Position = {
+      spine: Math.min(Math.max(stored.spine, 0), spine.items.length - 1),
+      block: Math.max(0, stored.block),
     }
-    pos.block = Math.min(pos.block, Math.max(0, blocks.length - 1))
+    let blocks = await blocksOf($, epub, spine.items[pos.spine] ?? '')
+    if (blocks.length === 0 || pos.block >= blocks.length) {
+      const found = (await seek($, epub, spine, pos.spine, direction)) ??
+        (await seek($, epub, spine, pos.spine, direction > 0 ? -1 : 1))
+      if (found) ({ pos, blocks } = found)
+    }
+    if (blocks.length === 0) throw new Error(`${book.title} has no text this reader can show.`)
+    pos.block = Math.min(pos.block, blocks.length - 1)
     await $.store.set('position', pos)
     const n = pageLength(blocks, pos.block, cfg.pageChars)
     const item = spine.items[pos.spine] ?? ''
-    const chapterFraction = blocks.length ? pos.block / blocks.length : 0
+    const chapterFraction = pos.block / blocks.length
+    const isAtStart = pos.block === 0 && !(await seek($, epub, spine, pos.spine, -1))
+    const isAtEnd = pos.block + n >= blocks.length && !(await seek($, epub, spine, pos.spine, 1))
     await update($, page, () => ({
       bookTitle: book.title || spine.title,
       author: book.author,
       chapter: spine.labels[item] ?? `Section ${pos.spine + 1} of ${spine.items.length}`,
       text: blocks.slice(pos.block, pos.block + n).join('\n\n'),
-      percent: Math.round(((pos.spine + chapterFraction) / Math.max(1, spine.items.length)) * 100),
-      isAtStart: pos.spine === 0 && pos.block === 0,
-      isAtEnd: pos.spine >= spine.items.length - 1 && pos.block + n >= blocks.length,
+      percent: isAtEnd ? 100 : Math.round(((pos.spine + chapterFraction) / spine.items.length) * 100),
+      isAtStart,
+      isAtEnd,
     }))
     await update($, notice, () => '')
   } catch (err) {
-    await update($, notice, () => String(err instanceof Error ? err.message : err))
+    await update($, notice, () => message(err))
   }
 }
+
+const message = (err: unknown) => String(err instanceof Error ? err.message : err)
 
 async function turnPage($: $, direction: 1 | -1): Promise<void> {
   const book = await currentBook($)
   if (!book) return
-  const epub = await ensureEpub($, book)
-  const spine = await spineOf($, epub)
-  const pos = await position($)
-  const blocks = await blocksOf($, epub, spine.items[pos.spine] ?? '')
-  if (direction > 0) {
-    const end = pos.block + pageLength(blocks, pos.block, cfg.pageChars)
-    const next = end < blocks.length ? { spine: pos.spine, block: end } : { spine: pos.spine + 1, block: 0 }
-    if (next.spine >= spine.items.length) return
-    await $.store.set('position', next)
-  } else if (pos.block > 0) {
-    await $.store.set('position', { spine: pos.spine, block: previousPageStart(blocks, pos.block, cfg.pageChars) })
-  } else if (pos.spine > 0) {
-    const prev = await blocksOf($, epub, spine.items[pos.spine - 1] ?? '')
-    await $.store.set('position', { spine: pos.spine - 1, block: previousPageStart(prev, prev.length, cfg.pageChars) })
+  try {
+    const epub = await ensureEpub($, book)
+    const spine = await spineOf($, epub)
+    const pos = await position($)
+    const blocks = await blocksOf($, epub, spine.items[pos.spine] ?? '')
+    if (direction > 0) {
+      const end = pos.block + pageLength(blocks, pos.block, cfg.pageChars)
+      const next = end < blocks.length ? { spine: pos.spine, block: end } : { spine: pos.spine + 1, block: 0 }
+      if (next.spine >= spine.items.length) return
+      await $.store.set('position', next)
+    } else if (pos.block > 0) {
+      await $.store.set('position', { spine: pos.spine, block: previousPageStart(blocks, pos.block, cfg.pageChars) })
+    } else if (pos.spine > 0) {
+      const prev = await blocksOf($, epub, spine.items[pos.spine - 1] ?? '')
+      await $.store.set('position', { spine: pos.spine - 1, block: previousPageStart(prev, prev.length, cfg.pageChars) })
+    }
+  } catch (err) {
+    await update($, notice, () => message(err))
+    return
   }
   await loadPage($, direction)
 }
@@ -237,14 +274,17 @@ async function isOpen($: $): Promise<boolean> {
 }
 
 async function showFull($: $): Promise<void> {
-  // A widget can't be enlarged by a call; reopening seats it docked.
-  if (placement === 'widget' && (await isOpen($))) await $.ui.close({ id: PANE })
+  // A widget can't be enlarged by a call; reopening seats it docked. The
+  // widget may not have drawn yet, so trust our own request as well.
+  if ((placement === 'widget' || askedWidget) && (await isOpen($))) await $.ui.close({ id: PANE })
+  askedWidget = false
   await $.ui.open({ id: PANE, title: TITLE })
 }
 
 async function shrink($: $): Promise<void> {
   if (surface !== 'desktop' || placement === 'widget' || !(await isOpen($))) return
   await $.ui.close({ id: PANE })
+  askedWidget = true
   await $.ui.open({ id: PANE, title: TITLE, placement: 'widget' })
 }
 
@@ -270,6 +310,7 @@ export const register: Register = (on, options) => {
   cfg.movementEvery = Math.max(0, Math.floor(Number(options.movementEvery ?? 4)))
   cfg.pageChars = Math.max(300, Number(options.pageChars ?? 1400))
   pending = undefined
+  askedWidget = false
   spines.clear()
   chapters.clear()
 
@@ -282,7 +323,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'unwind' }, async ($, e) => {
-    if (/\bbook|library|pick|choose\b/i.test(e.args)) {
+    if (/\b(book|library|pick|choose)\b/i.test(e.args)) {
       await update($, view, () => 'library')
       await searchLibrary($, e.args.replace(/\b(book|library|pick|choose)\b/gi, '').trim())
     } else {
@@ -328,6 +369,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Markdown, Input } = $.ui.resolve(e)
     placement = e.props.placement
+    if (placement !== 'widget') askedWidget = false
     surface = e.surface
     const [v, ph, pg, mv, note, found, q] = await Promise.all([
       read($, view), read($, phase), read($, page), read($, move),
@@ -399,8 +441,9 @@ export const register: Register = (on, options) => {
         {status}
         {pg && <Markdown text={pg.text} />}
         <Box flexDirection="row" gap={1}>
-          <Button key="prev" onPress={() => turnPage($, -1)}>‹ Back</Button>
-          <Button key="next" variant="primary" onPress={() => turnPage($, 1)}>Next page ›</Button>
+          {pg && !pg.isAtStart && <Button key="prev" onPress={() => turnPage($, -1)}>‹ Back</Button>}
+          {pg && !pg.isAtEnd && <Button key="next" variant="primary" onPress={() => turnPage($, 1)}>Next page ›</Button>}
+          {pg?.isAtEnd && <Text dimColor>The end.</Text>}
           <Button key="stand" plain onPress={async () => { await nextMove($); await update($, view, () => 'move') }}>
             Stand up instead
           </Button>
