@@ -1,20 +1,42 @@
 // Pure text helpers: XML/XHTML scraping without a DOM, and paging.
 
 const ENTITIES: Record<string, string> = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
-  mdash: '—', ndash: '–', hellip: '…', lsquo: '‘', rsquo: '’',
-  ldquo: '“', rdquo: '”', copy: '©', eacute: 'é', egrave: 'è',
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ',
+  shy: '', zwnj: '', zwj: '', lrm: '', rlm: '',
+  mdash: '—', ndash: '–', minus: '−', hellip: '…', bull: '•', middot: '·',
+  lsquo: '‘', rsquo: '’', sbquo: '‚', ldquo: '“', rdquo: '”', bdquo: '„',
+  laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›', prime: '′', Prime: '″',
+  dagger: '†', Dagger: '‡', sect: '§', para: '¶', deg: '°', times: '×', divide: '÷',
+  copy: '©', reg: '®', trade: '™', cent: '¢', pound: '£', euro: '€', yen: '¥',
+  frac14: '¼', frac12: '½', frac34: '¾', sup1: '¹', sup2: '²', sup3: '³',
+  iexcl: '¡', iquest: '¿', szlig: 'ß', aelig: 'æ', AElig: 'Æ', oelig: 'œ', OElig: 'Œ',
+  oslash: 'ø', Oslash: 'Ø', eth: 'ð', ETH: 'Ð', thorn: 'þ', THORN: 'Þ',
+}
+
+// Accented letters (&eacute; &Ouml; &ccedil; …) built from letter + mark.
+const MARKS: Record<string, string> = {
+  acute: '\u0301', grave: '\u0300', circ: '\u0302', uml: '\u0308',
+  tilde: '\u0303', ring: '\u030a', cedil: '\u0327', caron: '\u030c',
+}
+
+function named(name: string): string | undefined {
+  const known = ENTITIES[name] ?? ENTITIES[name.toLowerCase()]
+  if (known !== undefined) return known
+  const m = /^([a-z])(acute|grave|circ|uml|tilde|ring|cedil|caron)$/i.exec(name)
+  const mark = m && MARKS[(m[2] ?? '').toLowerCase()]
+  return m && mark ? `${m[1]}${mark}`.normalize('NFC') : undefined
 }
 
 export function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);/gi, (whole, code: string) => {
     if (code[0] === '#') {
       const n = code[1] === 'x' || code[1] === 'X'
         ? parseInt(code.slice(2), 16)
         : parseInt(code.slice(1), 10)
       return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ''
     }
-    return ENTITIES[code.toLowerCase()] ?? whole
+    return named(code) ?? whole
   })
 }
 

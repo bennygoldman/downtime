@@ -1,5 +1,5 @@
 // Calibre-Web's OPDS feed: pure parsing of an Atom feed into book refs.
-import type { DowntimeBook as BookRef } from '../../types'
+import type { MeanwhileBook as BookRef } from '../../types'
 import { attr, inner, tags } from './text'
 
 export type { BookRef }
